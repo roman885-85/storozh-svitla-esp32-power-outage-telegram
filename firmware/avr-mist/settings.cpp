@@ -91,6 +91,10 @@ void settingsLoad() {
   S.schRegion = gu("schReg", 3);
   S.schDso    = gu("schDso", 301);
   S.schQueue  = gs("schQ", "");
+  S.schCity   = gl("schCity", 0);
+  S.schStreet = gl("schStr", 0);
+  S.schHouse  = gl("schHouse", 0);
+  S.schAddr   = gs("schAddr", "");
   S.schWarn   = (uint8_t)gu("schWarn", 30);
   S.schTom    = gb("schTom", true);
   S.tgNightFrom = (uint8_t)gu("tgNF", 22);
@@ -194,6 +198,10 @@ bool settingsSave() {
   p.putUShort("schReg", S.schRegion);
   p.putUShort("schDso", S.schDso);
   p.putString("schQ", S.schQueue);
+  p.putUInt("schCity", S.schCity);
+  p.putUInt("schStr", S.schStreet);
+  p.putUInt("schHouse", S.schHouse);
+  p.putString("schAddr", S.schAddr);
   p.putUShort("schWarn", S.schWarn);
   p.putBool("schTom", S.schTom);
   p.putUShort("tgNF", S.tgNightFrom);

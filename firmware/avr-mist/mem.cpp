@@ -5,6 +5,8 @@
 
 static const uint32_t CAPS = MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL;   // звичайна пам'ять: без «лише 32-бітної» IRAM
 
+volatile bool memTlsBusy = false, memWebBusy = false;
+
 uint32_t memFree() { return heap_caps_get_free_size(CAPS); }
 uint32_t memBlock() { return heap_caps_get_largest_free_block(CAPS); }
 uint32_t memMinIdf() { return heap_caps_get_minimum_free_size(CAPS); }

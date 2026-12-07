@@ -2,12 +2,15 @@
 /*  Розбір відповіді YASNO «planned-outages» потоком (1.0.20). Без Arduino — той самий код перевіряє
     tests/yasno/run.sh на комп'ютері на справжній відповіді.
     Відповідь: {"1.1":{"today":{"slots":[{"start":0,"end":90,"type":"NotPlanned"},…],"date":"2026-11-18T00:00:00+02:00",
-    "status":"ScheduleApplies"},"tomorrow":{…},"updatedOn":"…"},"1.2":{…},…} — 12 черг, ~7 КБ. Тримаємо лише свою чергу:
-    її об'єкт (~0,6 КБ) збираємо в буфер, решту пропускаємо, не зберігаючи.  */
+    "status":"ScheduleApplies"},"tomorrow":{…},"updatedOn":"…"},"1.2":{…},…}. Тримаємо лише свою чергу: її об'єкт
+    (~0,6 КБ) збираємо в буфер, решту пропускаємо, не зберігаючи; з решти беремо тільки назви черг (YList).
+    Черги YASNO міняє (07.12.2026: ДнЕМ — 1.1…18.1, ЦЕК — 1.1…6.2, Київ — 1.1…60.1, ~27 КБ) — тому їх список ніде не
+    зашитий.  */
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 struct YSlot { int16_t s, e; uint8_t t; };      // хвилини від півночі; t: 0 — світло, 1 — відключення, 2 — можливе відключення
 struct YDay {
@@ -20,20 +23,43 @@ struct YDay {
 };
 struct YQueue { bool found = false; YDay d[2]; char upd[26] = ""; };   // d[0] — today, d[1] — tomorrow у відповіді
 
+//  Які черги є (1.0.58): «N.M», N = 1…99, M = 1…8 — по біту на підчергу, 100 Б
+struct YList {
+  uint8_t m[100] = {0};
+  static bool parse(const char* q, int& n, int& s) {
+    if (q[0] < '1' || q[0] > '9') return false;
+    int i = 1;
+    n = q[0] - '0';
+    if (q[i] >= '0' && q[i] <= '9') n = n * 10 + (q[i++] - '0');
+    if (q[i] != '.' || q[i + 1] < '1' || q[i + 1] > '8' || q[i + 2] != 0) return false;
+    s = q[i + 1] - '0';
+    return true;
+  }
+  void add(const char* q) { int n, s; if (parse(q, n, s)) m[n] |= (uint8_t)(1 << (s - 1)); }
+  bool has(const char* q) const { int n, s; return parse(q, n, s) && (m[n] >> (s - 1) & 1); }
+  template <class F> void each(F f) const {                // за зростанням: 1.1, 1.2, 2.1 … 60.1
+    for (int n = 1; n < 100; n++) for (int s = 1; s <= 8; s++) if (m[n] >> (s - 1) & 1) f(n, s);
+  }
+  int count() const { int c = 0; each([&](int, int) { c++; }); return c; }
+};
+
 class YasnoStream {
  public:
   void begin(const char* queue) {
     strncpy(want, queue, sizeof want - 1);
     want[sizeof want - 1] = 0;
     depth = 0; inStr = esc = false; keyLen = 0; lastKeyOk = false; pendingKey = false;
-    capturing = false; capDepth = 0; capLen = 0; capOverflow = false; done = false; bytes = 0;
+    capturing = false; capDepth = 0; capLen = 0; capOverflow = false; got = false; closed = false; bytes = 0;
+    list = YList();
   }
   void feed(const uint8_t* b, size_t n) { for (size_t i = 0; i < n; i++) put((char)b[i]); bytes += n; }
   size_t total() const { return bytes; }
+  const YList& queues() const { return list; }
+  bool complete() const { return closed && list.count() > 0; }   // відповідь дочитано, список черг — повний
   //  true — свою чергу знайдено й розібрано (навіть якщо графіка в ній немає — тоді n = 0)
   bool finish(YQueue& out) {
     out = YQueue();
-    if (!done || capOverflow) return false;
+    if (!got || capOverflow) return false;
     cap[capLen] = 0;
     out.found = true;
     parseDay(cap, capLen, "\"today\"", out.d[0]);
@@ -49,7 +75,8 @@ class YasnoStream {
   char key[12];
   int keyLen;
   bool lastKeyOk, pendingKey;                   // рядок на рівні 1 закінчився; чекаємо «:», щоб знати, що це ключ
-  bool capturing, capOverflow, done;
+  bool capturing, capOverflow, got, closed;     // got — свою чергу зібрано; closed — корінь відповіді закрито
+  YList list;
   int capDepth, capLen;
   size_t bytes;
   char cap[2048];
@@ -59,7 +86,6 @@ class YasnoStream {
     else capOverflow = true;
   }
   void put(char c) {
-    if (done) return;
     if (capturing) {
       capPut(c);
       if (inStr) {
@@ -70,7 +96,7 @@ class YasnoStream {
       }
       if (c == '"') inStr = true;
       else if (c == '{' || c == '[') capDepth++;
-      else if (c == '}' || c == ']') { if (--capDepth == 0) { capturing = false; done = true; } }
+      else if (c == '}' || c == ']') { if (--capDepth == 0) { capturing = false; got = true; } }
       return;
     }
     if (inStr) {
@@ -88,12 +114,13 @@ class YasnoStream {
     if (c == '"') { inStr = true; keyLen = 0; if (depth != 1) pendingKey = false; return; }
     if (pendingKey && c == ':') {                // ключ першого рівня; потрібний — значення збираємо
       pendingKey = false;
-      if (lastKeyOk) { capturing = true; capDepth = 0; capLen = 0; }
+      if (keyLen < (int)sizeof key) list.add(key);
+      if (lastKeyOk && !got) { capturing = true; capDepth = 0; capLen = 0; }
       return;
     }
     pendingKey = false;
     if (c == '{' || c == '[') depth++;
-    else if (c == '}' || c == ']') depth--;
+    else if (c == '}' || c == ']') { if (--depth == 0) closed = true; }
   }
 
   //  кінець об'єкта чи масиву, що починається в s[i] ('{' або '['), з урахуванням рядків; -1 — немає
@@ -170,3 +197,96 @@ class YasnoStream {
     d.ok = d.date[0] != 0;
   }
 };
+
+/*  Адреса (1.0.58). Власник 07.12.2026 переслав: з кінця листопада ДТЕК у Дніпрі скасував черги — графік у кожного
+    будинку свій. YASNO віддає його так: за адресою (місто → вулиця → будинок) — приховану групу будинку «N.M»
+    ({"group":17,"subgroup":1}), а графік цієї групи — у тому самому planned-outages (звірено з сайтом YASNO до хвилини).
+    Пошук адреси: відповідь [{"id":6,"value":"м. Дніпро"},…] потоком → [[6,"м. Дніпро"],…], не більше MAXN.  */
+class YItems {
+ public:
+  static const int MAXN = 30;
+  void begin() {
+    len = 0; n = 0; depth = 0; kl = vl = 0; id = 0;
+    inStr = esc = isVal = haveId = haveVal = closed = more = false;
+    out[len++] = '[';
+  }
+  void feed(const uint8_t* b, size_t cnt) { for (size_t i = 0; i < cnt; i++) put((char)b[i]); }
+  bool done() const { return closed; }          // масив дочитано
+  bool truncated() const { return more; }       // знайдено більше, ніж показуємо
+  int count() const { return n; }
+  const char* json() { out[len] = ']'; out[len + 1] = 0; return out; }
+
+ private:
+  char out[2800];
+  char key[8], val[160];                        // val — рядок JSON як є (з екрануванням)
+  int len, n, depth, kl, vl;
+  uint32_t id;
+  bool inStr, esc, isVal, haveId, haveVal, closed, more;
+
+  void addItem() {
+    char head[16];
+    int hl = snprintf(head, sizeof head, "%s[%lu,\"", n ? "," : "", (unsigned long)id);
+    if (n >= MAXN || len + hl + vl + 4 >= (int)sizeof out) { more = true; return; }
+    memcpy(out + len, head, hl); len += hl;
+    memcpy(out + len, val, vl); len += vl;
+    out[len++] = '"'; out[len++] = ']';
+    n++;
+  }
+  void strChar(char c) {
+    if (depth != 2) return;
+    if (!isVal) { if (kl < (int)sizeof key - 1) key[kl++] = c; else kl = sizeof key; return; }
+    if (haveVal) return;
+    if (vl < (int)sizeof val) val[vl++] = c; else vl = sizeof val + 1;   // задовгий — пропустимо
+  }
+  bool isKeyName(const char* k) const { int l = (int)strlen(k); return kl == l && !memcmp(key, k, l); }
+  void put(char c) {
+    if (closed) return;
+    if (inStr) {
+      if (esc) { esc = false; strChar(c); return; }
+      if (c == '\\') { esc = true; strChar(c); return; }
+      if (c == '"') {
+        inStr = false;
+        if (depth == 2 && isVal && isKeyName("value") && vl <= (int)sizeof val) haveVal = true;
+        return;
+      }
+      strChar(c);
+      return;
+    }
+    if (c == '"') {
+      inStr = true;
+      if (depth == 2) { if (!isVal) kl = 0; else if (isKeyName("value") && !haveVal) vl = 0; }
+      return;
+    }
+    if (c == '[' || c == '{') {
+      depth++;
+      if (depth == 2) { isVal = false; haveId = haveVal = false; id = 0; kl = vl = 0; }
+      return;
+    }
+    if (c == '}' || c == ']') {
+      if (depth == 2 && haveId && haveVal) addItem();
+      if (--depth == 0) closed = c == ']';
+      return;
+    }
+    if (depth != 2) return;
+    if (c == ':') { isVal = true; return; }
+    if (c == ',') { isVal = false; return; }
+    if (isVal && c >= '0' && c <= '9' && isKeyName("id")) { id = id * 10 + (uint32_t)(c - '0'); haveId = true; }
+  }
+};
+
+//  Група будинку з відповіді {"group":17,"subgroup":1} → «17.1»; false — не вона
+inline bool yasnoGroup(const char* s, char* q, size_t qn) {
+  auto num = [&](const char* k, long& v) {
+    const char* p = strstr(s, k);
+    if (!p) return false;
+    p += strlen(k);
+    while (*p == ' ' || *p == ':') p++;
+    char* e = nullptr;
+    v = strtol(p, &e, 10);
+    return e != p;
+  };
+  long g = 0, sg = 0;
+  if (!num("\"group\"", g) || !num("\"subgroup\"", sg) || g < 1 || g > 99 || sg < 1 || sg > 8) return false;
+  snprintf(q, qn, "%ld.%ld", g, sg);
+  return true;
+}

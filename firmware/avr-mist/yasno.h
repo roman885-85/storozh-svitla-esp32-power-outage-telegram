@@ -7,6 +7,10 @@
 void   schBegin();
 void   schReload();              // після збереження налаштувань: черга чи область змінились — запросити одразу
 void   schKick();                // «Оновити зараз»
+String schQueuesJson(int region, int dso);   // для сторінки (1.0.58): черги, які зараз є в YASNO у цього оператора
+//  Пошук адреси для сторінки (1.0.58): kind — city, street, house, group; {"wait":true}, доки відповіді немає
+String schAddrJson(const String& kind, int region, int dso, uint32_t city, uint32_t street, uint32_t house, const String& q);
+bool   schReady();               // є з чого брати графік: адреса (ДТЕК) чи черга (ЦЕК)
 void   schNetStep();             // із задачі Telegram: запит, якщо час
 void   schLoop();                // з loop(): попередження й «графік на завтра»
 String schJson();

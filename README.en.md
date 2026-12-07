@@ -35,7 +35,8 @@ What it can watch:
 - **Phases and individual lines** — a beacon on each phase or line: on a three-phase input the ATS only sees its own phase.
 - **Battery and inverter** — a battery with a JK BMS plus an ESP32-C3 battery bridge: charge, time left, BMS alarms; up to
   4 BMS per bridge (polled in turn), lights and a buzzer right next to the battery.
-- **YASNO outage schedule** (Dnipro — DnEM and CEK, Kyiv — DTEK): a warning before an outage, tomorrow's schedule.
+- **YASNO outage schedule** (by your house address — Dnipro DnEM and Kyiv DTEK; by queue — Dnipro CEK): a warning before
+  an outage, tomorrow's schedule.
 - **On-site signals** — an LED strip or two LEDs, a buzzer or a speaker, a Nokia 5110 display.
 - **Statistics** — hours with and without power per day, week and month; a daily summary.
 

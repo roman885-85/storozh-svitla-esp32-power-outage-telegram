@@ -25,6 +25,18 @@ static int fails = 0;
 static uint32_t version = 0;            // +1 з кожним вдалим запитом — schLoop бачить свіжі дані
 static String haveFor;                  // для якої черги/області дані (налаштування могли змінитись)
 static uint32_t lastLow = 0, lastMs = 0; // 1.0.21: найменше вільної пам'яті й тривалість останнього запиту
+//  Черги, які зараз є в YASNO (1.0.58). Власник 07.12.2026: «появились новые очереди, но в сторож они не подтянулись» —
+//  список 1.1…6.2 був зашитий у сторінку й перевірку, а в YASNO ДнЕМ уже 1.1…18.1, Київ 1.1…60.1. Тепер список — із самої
+//  відповіді YASNO: з кожного запиту графіка, а для іншого оператора чи вимкненого графіка — окремим запитом, коли
+//  його просить сторінка. Лише в RAM.
+static YList ql;                         // (все — під sm)
+static uint32_t qlOp = 0;                // чий список у ql (область << 16 | оператор); 0 — ще немає
+static int64_t qlUs = 0;
+static uint32_t qlReq = 0;               // чий список просить сторінка; 0 — ніхто
+static uint32_t qlBad = 0;               // чий запит списку не вдався
+static int64_t qlBadUs = 0;
+static String qlErr;
+static uint32_t opKey(uint16_t region, uint16_t dso) { return (uint32_t)region << 16 | dso; }
 
 const char* schDsoName(int region, int dso) {
   if (region == 3 && dso == 301) return "ДнЕМ";
@@ -32,120 +44,365 @@ const char* schDsoName(int region, int dso) {
   if (region == 25 && dso == 902) return "ДТЕК Київські електромережі";
   return "оператор";
 }
-static String key() { return String(S.schRegion) + "/" + S.schDso + "/" + S.schQueue; }
+//  1.0.58: ДТЕК (Дніпро — ДнЕМ, Київ) черг більше не має — графік за адресою будинку; ЦЕК — за чергою
+static bool byAddr() { return S.schDso != 303; }
+bool schReady() { return byAddr() ? S.schHouse != 0 : S.schQueue.length() != 0; }
+static const char* const NO_ADDR = "ДТЕК скасував черги — вкажіть адресу будинку: «Налаштування» → «Графік відключень YASNO»";
+static char grp[8] = "";                 // прихована група будинку в YASNO (остання отримана); пише лише задача Telegram
+static String key() { return String(S.schRegion) + "/" + S.schDso + "/" + (byAddr() ? "#" + String(S.schHouse) : S.schQueue); }
+static String myQueue() { return byAddr() && grp[0] ? String(grp) : S.schQueue; }
 
 void schBegin() { sm = xSemaphoreCreateMutex(); }
 void schReload() {
   xSemaphoreTake(sm, portMAX_DELAY);
-  if (haveFor != key()) { have = false; fails = 0; lastErr = ""; }
+  if (haveFor != key()) { have = false; fails = 0; lastErr = ""; grp[0] = 0; }
   kick = true;
   xSemaphoreGive(sm);
 }
 void schKick() { kick = true; }
 
+static String qStr(int n, int s) { return String(n) + "." + s; }
+static String qRange(const YList& l) {   // «1.1–18.1»
+  String a, b;
+  l.each([&](int n, int s) { b = qStr(n, s); if (!a.length()) a = b; });
+  return a == b ? a : a + "–" + b;
+}
+String schQueuesJson(int region, int dso) {
+  uint32_t op = opKey(region, dso);
+  int64_t now = nowUs();
+  String o = "{\"ok\":true";
+  xSemaphoreTake(sm, portMAX_DELAY);
+  bool has = qlOp == op;
+  if (!has || now - qlUs > 3600LL * 1000000) {            // списку немає чи йому понад годину
+    if (qlBad == op && now - qlBadUs < 30LL * 1000000) o += ",\"err\":\"" + jsonEsc(qlErr) + "\"";
+    else { qlReq = op; o += ",\"wait\":true"; }
+  }
+  if (has) {
+    o += ",\"list\":[";
+    bool first = true;
+    ql.each([&](int n, int s) { o += String(first ? "\"" : ",\"") + qStr(n, s) + "\""; first = false; });
+    o += "]";
+  }
+  xSemaphoreGive(sm);
+  return o + "}";
+}
+
 // ---------- запит (задача Telegram) ----------
 //  Потік для HTTPClient::writeToStream: усе, що приходить, — у розбір; читати з нього нічого.
 class YSink : public Stream {
  public:
-  explicit YSink(YasnoStream& y) : ys(y) {}
-  size_t write(uint8_t c) override { ys.feed(&c, 1); return 1; }
-  size_t write(const uint8_t* b, size_t n) override { ys.feed(b, n); return n; }
+  explicit YSink(YasnoStream& y) : ys(&y) {}
+  explicit YSink(YItems& i) : it(&i) {}
+  YSink(char* t, size_t cap) : txt(t), left(cap - 1) { t[0] = 0; }   // коротка відповідь (група будинку)
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t* b, size_t n) override {
+    if (ys) ys->feed(b, n);
+    else if (it) it->feed(b, n);
+    else if (txt) {
+      size_t k = n < left ? n : left;
+      memcpy(txt, b, k);
+      txt += k;
+      left -= k;
+      *txt = 0;
+    }
+    return n;
+  }
   int available() override { return 0; }
   int read() override { return -1; }
   int peek() override { return -1; }
   void flush() override {}
  private:
-  YasnoStream& ys;
+  YasnoStream* ys = nullptr;
+  YItems* it = nullptr;
+  char* txt = nullptr;
+  size_t left = 0;
 };
 
-void schNetStep() {
-  if (!S.schOn || !S.schQueue.length() || !staUp()) return;
-  int64_t now = nowUs();
-  if (!kick && now < nextUs) return;
-  //  Telegram у цій самій задачі — разом два шифровані з'єднання не бувають; буфери шифрування — із запасу TLS.
-  //  1.0.38: поріг — за справжніми цифрами (mem.h). Старий («вільно ≥ 64 КБ» разом з ~32 КБ пам'яті команд) лишився
-  //  з часів до запасу TLS і після 1.0.32 пропускав запит майже лише одразу після запуску: графік годинами не оновлювався.
-  if (memFree() < 16000 || memBlock() < 4000) {
-    nextUs = now + 60LL * 1000000;
-    xSemaphoreTake(sm, portMAX_DELAY);
-    lastErr = "мало пам'яті для запиту, спробую за хвилину";
-    errUs = now;
-    xSemaphoreGive(sm);
+#define YASNO_API "https://app.yasno.ua/api/blackout-service/public/shutdowns/"
+//  Одне з'єднання на кілька запитів (група будинку, тоді графіки) — друге рукостискання пам'яті не варте
+struct YNet {
+  NetworkClientSecure c;
+  HTTPClient h;
+  YNet() {
+    c.setCACert(YASNO_CA);
+    c.setHandshakeTimeout(15);           // 1.0.29: типово 120 с — задача Telegram (і графік у ній) стояла б хвилинами
+    h.setConnectTimeout(8000);
+    h.setTimeout(10000);
+    h.setReuse(true);
+  }
+  int get(const String& url, Stream& sink, int& wr) {
+    wr = 0;
+    if (!h.begin(c, url)) return -100;
+    int code = h.GET();
+    if (code == 200) wr = h.writeToStream(&sink);
+    h.end();
+    return code;
+  }
+};
+static String netErr(int code, int wr) {
+  if (code == 200) return wr == -8 ? String("бракує пам'яті, щоб прочитати відповідь (-8)") : "відповідь YASNO обірвалась (" + String(wr) + ")";
+  if (code < 0) return "немає зв'язку з app.yasno.ua (" + String(code) + ")";
+  return "YASNO відповів HTTP " + String(code);
+}
+static String poUrl(uint32_t op) { return String(YASNO_API "regions/") + String(op >> 16) + "/dsos/" + String(op & 0xFFFF) + "/planned-outages"; }
+static String urlEnc(const char* s) {
+  String o;
+  for (; *s; s++) {
+    uint8_t c = (uint8_t)*s;
+    if (isalnum(c) || c == '-' || c == '_' || c == '.') o += (char)c;
+    else { char h[4]; snprintf(h, sizeof h, "%%%02X", c); o += h; }
+  }
+  return o;
+}
+
+//  Що просить сторінка під час вибору адреси. Відповідь — одна, віддається сторінці й одразу звільняється.
+enum { A_NONE = 0, A_CITY, A_STREET, A_HOUSE, A_GROUP };
+struct AddrReq {
+  uint8_t kind;
+  uint16_t region, dso;
+  uint32_t city, street, house;
+  char q[100];
+};
+static AddrReq areq;                     // (під sm) kind != 0 — чекає виконання
+static uint32_t adone = 0;               // чия відповідь в ares (відбиток запиту)
+static String ares;
+static int64_t aresUs = 0;
+static uint32_t aHash(const AddrReq& r) {
+  uint32_t h = 2166136261u;
+  auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+  mix(r.kind); mix(r.region); mix(r.dso); mix(r.city); mix(r.street); mix(r.house);
+  for (const char* p = r.q; *p; p++) mix((uint8_t)*p);
+  return h | 1;
+}
+static String addrUrl(const AddrReq& r, int kind) {
+  static const char* const WHAT[] = {"", "cities", "streets", "houses", "group"};
+  String u = String(YASNO_API "addresses/v2/") + WHAT[kind] + "?regionId=" + r.region + "&dsoId=" + r.dso;
+  if (r.city && kind > A_CITY) u += "&cityId=" + String(r.city);
+  if (kind > A_STREET) u += "&streetId=" + String(r.street);
+  if (kind == A_GROUP) u += "&houseId=" + String(r.house);
+  else u += "&query=" + urlEnc(r.q);
+  return u;
+}
+String schAddrJson(const String& kind, int region, int dso, uint32_t city, uint32_t street, uint32_t house, const String& q) {
+  AddrReq r = {};
+  r.kind = kind == "city" ? A_CITY : kind == "street" ? A_STREET : kind == "house" ? A_HOUSE : kind == "group" ? A_GROUP : A_NONE;
+  if (!r.kind) return "{\"err\":\"невідомий запит\"}";
+  r.region = region;
+  r.dso = dso;
+  r.city = city;
+  r.street = street;
+  r.house = house;
+  strlcpy(r.q, q.c_str(), sizeof r.q);
+  uint32_t h = aHash(r);
+  String o;
+  xSemaphoreTake(sm, portMAX_DELAY);
+  if (adone == h && nowUs() - aresUs < 60LL * 1000000) { o = ares; ares = String(); adone = 0; }
+  else { areq = r; o = "{\"wait\":true}"; }
+  xSemaphoreGive(sm);
+  return o;
+}
+static void addrDone(const AddrReq& r, const String& res) {
+  uint32_t h = aHash(r);
+  xSemaphoreTake(sm, portMAX_DELAY);
+  if (areq.kind && aHash(areq) == h) areq.kind = A_NONE;
+  ares = res;
+  adone = h;
+  aresUs = nowUs();
+  xSemaphoreGive(sm);
+}
+
+//  Група будинку; "" — не вдалося (why — чому, gone — YASNO такої адреси не знає)
+static String houseGroup(YNet& net, const AddrReq& r, String& why, bool& gone) {
+  char txt[160], g[8];
+  YSink sink(txt, sizeof txt);
+  int wr, code = net.get(addrUrl(r, A_GROUP), sink, wr);
+  gone = code == 404 || (code == 200 && wr > 0 && !yasnoGroup(txt, g, sizeof g));
+  if (code == 200 && wr > 0 && yasnoGroup(txt, g, sizeof g)) return g;
+  why = gone ? String("YASNO не дає графіка для цієї адреси — виберіть її знову") : netErr(code, wr);
+  return String();
+}
+
+//  Запит списку черг не вдався — сторінка побачить причину
+static void listFail(uint32_t op, const String& why) {
+  xSemaphoreTake(sm, portMAX_DELAY);
+  if (qlReq == op) qlReq = 0;
+  qlBad = op;
+  qlBadUs = nowUs();
+  qlErr = why;
+  xSemaphoreGive(sm);
+  logEvent("Графік YASNO: список черг не отримано — " + why);
+}
+static void listKeep(const YasnoStream& ys, uint32_t op) {   // повна відповідь — заодно й список черг
+  if (!ys.complete()) return;
+  xSemaphoreTake(sm, portMAX_DELAY);
+  ql = ys.queues();
+  qlOp = op;
+  qlUs = nowUs();
+  if (qlReq == op) qlReq = 0;
+  if (qlBad == op) qlBad = 0;
+  xSemaphoreGive(sm);
+}
+//  Графік не отримано: чому й коли знову
+static void schFail(const String& err, bool gone) {
+  int64_t t = nowUs();
+  xSemaphoreTake(sm, portMAX_DELAY);
+  bool told = err != lastErr;
+  if (gone) have = false;                // черги чи адреси немає — старий графік уже не про нас
+  fails++;
+  lastErr = err;
+  errUs = t;
+  static const int back[] = {1, 2, 5, 10, 15};
+  nextUs = t + (int64_t)back[fails > 5 ? 4 : fails - 1] * 60 * 1000000;
+  xSemaphoreGive(sm);
+  if (told) logEvent("Графік YASNO: " + err);
+}
+static String previewDays(const YQueue& y);   // «сьогодні … завтра …» для вибраної адреси
+
+//  Пошук адреси чи графік вибраного (ще не збереженого) будинку
+static void doAddr(YNet& net, const AddrReq& r) {
+  int wr = 0, code = 0;
+  if (r.kind != A_GROUP) {
+    std::unique_ptr<YItems> it(new (std::nothrow) YItems);
+    if (!it) { addrDone(r, "{\"err\":\"мало пам'яті, спробуйте ще раз\"}"); return; }
+    it->begin();
+    YSink sink(*it);
+    code = net.get(addrUrl(r, r.kind), sink, wr);
+    if (code == 200 && wr > 0 && it->done())
+      addrDone(r, String("{\"list\":") + it->json() + (it->truncated() ? ",\"more\":true}" : "}"));
+    else addrDone(r, "{\"err\":\"" + jsonEsc(netErr(code, wr)) + "\"}");
     return;
   }
-  kick = false;
-  tryUs = now;
-  String k = key();
-  String url = "https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/" + String(S.schRegion) + "/dsos/" + String(S.schDso) + "/planned-outages";
+  String why;
+  bool gone;
+  String g = houseGroup(net, r, why, gone);
+  if (!g.length()) { addrDone(r, "{\"err\":\"" + jsonEsc(why) + "\"}"); return; }
+  std::unique_ptr<YasnoStream> ys(new (std::nothrow) YasnoStream);
+  std::unique_ptr<YQueue> y(new (std::nothrow) YQueue);
+  if (!ys || !y) { addrDone(r, "{\"err\":\"мало пам'яті, спробуйте ще раз\"}"); return; }
+  ys->begin(g.c_str());
+  YSink sink(*ys);
+  code = net.get(poUrl(opKey(r.region, r.dso)), sink, wr);
+  if (code == 200 && wr > 0 && ys->finish(*y)) addrDone(r, "{\"group\":\"" + g + "\"," + previewDays(*y) + "}");
+  else addrDone(r, "{\"err\":\"" + jsonEsc(code == 200 && wr > 0 ? String("графіка цього будинку у відповіді YASNO немає") : netErr(code, wr)) + "\"}");
+}
+
+void schNetStep() {
+  if (!staUp()) return;
+  int64_t now = nowUs();
+  xSemaphoreTake(sm, portMAX_DELAY);
+  uint32_t want = qlReq;                 // сторінка просить список черг (1.0.58) — і коли графік вимкнено
+  AddrReq ar = areq;                     // … чи шукає адресу
+  xSemaphoreGive(sm);
+  if (!ar.kind && !want) {
+    if (!S.schOn) return;
+    if (!kick && now < nextUs) return;
+    if (!schReady()) {
+      kick = false;
+      schFail(byAddr() ? String(NO_ADDR) : String("не вибрано чергу"), true);
+      return;
+    }
+  }
+  if (memWebBusy) return;                // сторінка саме віддає стан — за мить (mem.h)
+  tgNetPause();                          // з'єднання з Telegram звільняє пам'ять — міряти вже без нього
+  //  Telegram у цій самій задачі — разом два шифровані з'єднання не бувають; буфери шифрування — із запасу TLS.
+  //  1.0.58: запит бере ~30 КБ — починати з меншим означає −1 і пам'ять до нуля
+  if (memFree() < 30000 || memBlock() < 6000) {
+    if (ar.kind) addrDone(ar, "{\"err\":\"мало пам'яті, спробуйте за хвилину\"}");
+    else if (want) listFail(want, "мало пам'яті для запиту");
+    else {
+      nextUs = now + 60LL * 1000000;
+      xSemaphoreTake(sm, portMAX_DELAY);
+      lastErr = "мало пам'яті для запиту, спробую за хвилину";
+      errUs = now;
+      xSemaphoreGive(sm);
+    }
+    return;
+  }
+  //  1.0.21: найменше вільної пам'яті саме за час цього запиту (для сторінки) — монітор «місцевого мінімуму» ESP-IDF
+  bool mon = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
+  int64_t t0 = nowUs();
+  auto measured = [&]() {
+    lastLow = mon ? heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : 0;   // 1.0.38: без пам'яті команд
+    if (mon) heap_caps_monitor_local_minimum_free_size_stop();
+    mon = false;
+    lastMs = (uint32_t)((nowUs() - t0) / 1000);
+  };
+  memTlsBusy = true;                     // сторінка тим часом не віддає великих відповідей (mem.h)
+  if (ar.kind) {
+    { YNet net; doAddr(net, ar); }
+    memTlsBusy = false;
+    measured();
+    return;
+  }
+  uint32_t op = want ? want : opKey(S.schRegion, S.schDso);
+  String k = key(), queue = want ? String() : myQueue(), why;
+  bool addr = !want && byAddr(), gone = false;
+  if (!want) { kick = false; tryUs = now; }
   //  1.0.37 (власник: «функцию отключения для ясно, для экономии памяти и повышения стабильности»): буфер розбору
   //  (2,1 КБ) і графік (0,5 КБ) — у купі лише на час запиту, а не постійно; вимкнений YASNO їх не тримає зовсім.
   std::unique_ptr<YasnoStream> ysp(new (std::nothrow) YasnoStream);
   std::unique_ptr<YQueue> yp(new (std::nothrow) YQueue);
   if (!ysp || !yp) {
-    nextUs = now + 60LL * 1000000;
-    xSemaphoreTake(sm, portMAX_DELAY);
-    lastErr = "мало пам'яті для запиту, спробую за хвилину";
-    errUs = now;
-    xSemaphoreGive(sm);
+    memTlsBusy = false;
+    measured();
+    if (want) listFail(want, "мало пам'яті для запиту");
+    else schFail("мало пам'яті для запиту, спробую пізніше", false);
     return;
   }
   YasnoStream& ys = *ysp;
-  ys.begin(S.schQueue.c_str());
-  YSink sink(ys);
   int code = -100, wr = 0;
-  //  1.0.21: найменше вільної пам'яті саме за час цього запиту (для сторінки) — монітор «місцевого мінімуму» ESP-IDF
-  bool mon = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
-  int64_t t0 = nowUs();
   {
-    tgNetPause();                        // 1.0.32: з'єднання з Telegram звільняє запас пам'яті TLS — він потрібен тут
-    NetworkClientSecure c;
-    c.setCACert(YASNO_CA);
-    c.setHandshakeTimeout(15);           // 1.0.29: типово 120 с — задача Telegram (і графік у ній) стояла б хвилинами
-    HTTPClient h;
-    h.setConnectTimeout(8000);
-    h.setTimeout(10000);
-    if (h.begin(c, url)) {
-      code = h.GET();
-      if (code == 200) wr = h.writeToStream(&sink);
-      h.end();
+    YNet net;
+    if (addr) {                          // спершу — в якій групі будинок зараз
+      AddrReq h = {};
+      h.region = S.schRegion;
+      h.dso = S.schDso;
+      h.city = S.schCity;
+      h.street = S.schStreet;
+      h.house = S.schHouse;
+      String g = houseGroup(net, h, why, gone);
+      if (g.length()) {
+        if (grp[0] && g != grp) logEvent("Графік YASNO: будинок тепер у групі " + g + " (була " + grp + ")");
+        strlcpy(grp, g.c_str(), sizeof grp);
+        queue = g;
+      }
     }
+    if (!gone) {                         // групу не отримали через зв'язок — беремо останню відому
+      ys.begin(queue.c_str());
+      YSink sink(ys);
+      code = net.get(poUrl(op), sink, wr);
+    } else ys.begin("");
   }                                      // з'єднання закрито й пам'ять звільнено до будь-чого іншого
-  uint32_t low = mon ? heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : 0;   // 1.0.38: без пам'яті команд
-  if (mon) heap_caps_monitor_local_minimum_free_size_stop();
-  lastLow = low;
-  lastMs = (uint32_t)((nowUs() - t0) / 1000);
+  memTlsBusy = false;
+  measured();
+  listKeep(ys, op);
+  if (want) {
+    if (!ys.complete()) listFail(want, code == 200 && wr > 0 ? String("у відповіді YASNO черг не знайдено") : netErr(code, wr));
+    return;
+  }
+  if (gone) { schFail(why, true); return; }
   YQueue& y = *yp;
-  bool ok = code == 200 && wr > 0 && ys.finish(y);
-  String err;
-  if (!ok) {
-    if (code == 200 && wr > 0) err = "черги " + S.schQueue + " у відповіді YASNO немає";
-    else if (code == 200) err = wr == -8 ? String("бракує пам'яті, щоб прочитати відповідь (-8)") : "відповідь YASNO обірвалась (" + String(wr) + ")";
-    else if (code < 0) err = "немає зв'язку з app.yasno.ua (" + String(code) + ")";
-    else err = "YASNO відповів HTTP " + String(code);
+  if (code != 200 || wr <= 0 || !ys.finish(y)) {
+    if (code == 200 && wr > 0 && ys.complete() && !ys.queues().has(queue.c_str()))
+      schFail(addr ? "графіка будинку (група " + queue + ") у відповіді YASNO немає"
+                   : "черги " + queue + " в YASNO зараз немає (є " + qRange(ys.queues()) + ") — виберіть свою в «Налаштуваннях»", true);
+    else if (code < 0 && lastLow && lastLow < 4000) schFail("бракує пам'яті для з'єднання з app.yasno.ua, спробую ще", false);
+    else schFail(code == 200 && wr > 0 ? "черги " + queue + " у відповіді YASNO немає" : netErr(code, wr), false);
+    return;
   }
   int64_t t = nowUs();
-  bool told = false;
   xSemaphoreTake(sm, portMAX_DELAY);
-  if (ok) {
-    told = fails >= 2 || !have;
-    cur = y;
-    have = true;
-    haveFor = k;
-    gotUs = t;
-    fails = 0;
-    lastErr = "";
-    version++;
-    nextUs = t + 15LL * 60 * 1000000;
-  } else {
-    told = err != lastErr;
-    fails++;
-    lastErr = err;
-    errUs = t;
-    static const int back[] = {1, 2, 5, 10, 15};
-    nextUs = t + (int64_t)back[fails > 5 ? 4 : fails - 1] * 60 * 1000000;
-  }
+  bool told = fails >= 2 || !have;
+  cur = y;
+  have = true;
+  haveFor = k;
+  gotUs = t;
+  fails = 0;
+  lastErr = "";
+  version++;
+  nextUs = t + 15LL * 60 * 1000000;
   xSemaphoreGive(sm);
-  if (told) logEvent(ok ? "Графік YASNO: отримано, черга " + S.schQueue + " (" + String((unsigned)ys.total()) + " Б)" : "Графік YASNO: " + err);
+  if (told) logEvent("Графік YASNO: отримано, " + (addr ? "будинок — група " + queue : "черга " + queue) + " (" + String((unsigned)ys.total()) + " Б)");
 }
 
 // ---------- час і шкала на дві доби ----------
@@ -227,7 +484,7 @@ static bool snapshot(YQueue& y, bool& fresh) {
   xSemaphoreGive(sm);
   return h && fresh;
 }
-static String qName() { return "черга " + htmlEsc(S.schQueue); }
+static String qName() { return byAddr() ? String("графік будинку") : "черга " + htmlEsc(S.schQueue); }
 //  Одна копія графіка на основний цикл (усі sch* нижче, крім schNetStep, працюють лише там): по копії на функцію
 //  забирало б ~3 КБ, яких бракуватиме шифрованим з'єднанням.
 static YQueue ym;
@@ -275,14 +532,20 @@ static String dayPlain(const YQueue& y, int idx) {
   }
   return o.length() ? o : String("без відключень");
 }
+static String previewDays(const YQueue& y) {
+  if (!clockValid()) return "\"today\":\"годинник ще не виставлено\",\"tomorrow\":\"\"";
+  Line L;
+  buildLine(y, L);
+  return "\"today\":\"" + jsonEsc(dayPlain(y, L.dToday)) + "\",\"tomorrow\":\"" + jsonEsc(dayPlain(y, L.dTom)) + "\"";
+}
 String schLcdText() {
-  if (!S.schOn || !S.schQueue.length()) return String();
+  if (!S.schOn || !schReady()) return String();
   YQueue& y = ym;
   bool fresh;
   if (!snapshot(y, fresh)) return "Графік YASNO: даних поки немає";
   Line L;
   buildLine(y, L);
-  String r = "Черга " + S.schQueue + " · сьогодні: " + dayPlain(y, L.dToday) + " · завтра: " + dayPlain(y, L.dTom);
+  String r = (byAddr() ? String("Графік будинку") : "Черга " + S.schQueue) + " · сьогодні: " + dayPlain(y, L.dToday) + " · завтра: " + dayPlain(y, L.dTom);
   bool offNow, tom;
   int at, left, end;
   if (schNext(offNow, at, tom, left, end)) {
@@ -384,9 +647,9 @@ static String updText(const char* u) {
 
 String schReport() {
   String r = "🗓 <b>Графік відключень</b>\n" + objIco() + htmlEsc(S.objName);
-  if (!S.schOn || !S.schQueue.length())
+  if (!S.schOn || !schReady())
     return r + "\nГрафік не налаштовано. Адміністратор вмикає його на сторінці Сторожа: «Налаштування → Графік відключень».";
-  r += " · " + qName() + " · " + schDsoName(S.schRegion, S.schDso);
+  r += " · " + (byAddr() && S.schAddr.length() ? htmlEsc(S.schAddr) : qName()) + " · " + schDsoName(S.schRegion, S.schDso);
   YQueue& y = ym;
   bool fresh;
   if (!snapshot(y, fresh)) {
@@ -457,7 +720,7 @@ void schLoop() {
   int64_t now = nowUs();
   if (now - last < 10LL * 1000000) return;
   last = now;
-  if (!S.schOn || !S.schQueue.length() || !clockValid()) return;
+  if (!S.schOn || !schReady() || !clockValid()) return;
   YQueue& y = ym;
   bool fresh;
   if (!snapshot(y, fresh)) return;
@@ -531,10 +794,10 @@ void schLoop() {
 
 //  Рядок для «🛠 Сторож» у боті (1.0.23)
 String schDiagLine() {
-  if (!S.schOn || !S.schQueue.length()) return "\n🗓 YASNO: вимкнено";
+  if (!S.schOn) return "\n🗓 YASNO: вимкнено";
   int64_t now = nowUs();
   xSemaphoreTake(sm, portMAX_DELAY);
-  String r = "\n🗓 YASNO, черга " + htmlEsc(S.schQueue) + ": ";
+  String r = "\n🗓 YASNO, " + (byAddr() ? "за адресою" + (grp[0] ? " (група " + String(grp) + ")" : String()) : "черга " + htmlEsc(S.schQueue)) + ": ";
   if (have && haveFor == key()) r += "отримано " + fmtDur((now - gotUs) / 1000000) + " тому";
   else r += "ще не отримано";
   if (lastMs) r += ", запит " + String(lastMs) + " мс, пам'ять не нижче " + String(lastLow / 1024) + " КБ";
@@ -544,7 +807,8 @@ String schDiagLine() {
 }
 
 String schJson() {
-  String o = "{\"on\":" + String(S.schOn ? "true" : "false") + ",\"q\":\"" + jsonEsc(S.schQueue) + "\",\"reg\":" + S.schRegion + ",\"dso\":" + S.schDso +
+  String o = "{\"on\":" + String(S.schOn ? "true" : "false") + ",\"q\":\"" + jsonEsc(S.schQueue) + "\",\"ready\":" + (schReady() ? "true" : "false") +
+             ",\"addr\":\"" + (byAddr() ? jsonEsc(S.schAddr) : String()) + "\",\"byAddr\":" + (byAddr() ? "true" : "false") + ",\"reg\":" + S.schRegion + ",\"dso\":" + S.schDso +
              ",\"dsoName\":\"" + jsonEsc(schDsoName(S.schRegion, S.schDso)) + "\",\"warn\":" + S.schWarn + ",\"tom\":" + (S.schTom ? "true" : "false");
   YQueue& y = ym;
   bool fresh;

@@ -48,7 +48,9 @@ struct Settings {
   //  Графік відключень YASNO (1.0.20)
   bool   schOn;                    // брати графік з YASNO
   uint16_t schRegion, schDso;      // область і оператор у YASNO: 3/301 — Дніпро, ДнЕМ; 3/303 — Дніпро, ЦЕК; 25/902 — Київ
-  String schQueue;                 // черга, «3.1»
+  String schQueue;                 // черга ЦЕК, «3.1» (для ДТЕК — група будинку на час вибору, лише довідково)
+  uint32_t schCity, schStreet, schHouse;   // 1.0.58: адреса будинку в YASNO (ДТЕК: черг більше немає); 0 — не вказано
+  String schAddr;                  // та сама адреса словами
   uint8_t schWarn;                 // попереджати в Telegram за N хв до відключення за графіком, 0 — ні
   bool   schTom;                   // графік на завтра, зміни й аварійні — у Telegram
   uint8_t tgNightFrom, tgNightTo;  // нічні години для одержувачів з «уночі без звуку» (1.0.21)

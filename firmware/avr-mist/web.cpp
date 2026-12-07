@@ -8,6 +8,7 @@
 #include "stats.h"
 #include "signals.h"
 #include "yasno.h"
+#include "yasno_core.h"
 #include "lcd.h"
 #include "box.h"
 #include "tlspool.h"
@@ -92,6 +93,13 @@ static void json(const String& s, int code = 200) {
   srv.send(code, "application/json; charset=utf-8", s);
 }
 static void fail(const String& msg) { json("{\"err\":\"" + jsonEsc(msg) + "\"}", 400); }
+static bool dsoArg(const String& v, uint16_t& region, uint16_t& dso) {   // «область/оператор» зі списку на сторінці
+  if (v == "3/301") { region = 3; dso = 301; }
+  else if (v == "3/303") { region = 3; dso = 303; }
+  else if (v == "25/902") { region = 25; dso = 902; }
+  else return false;
+  return true;
+}
 
 // ---------- вхід: форма й cookie, сесії лише в RAM ----------
 //  18.11.2026: вбудований браузер застосунку Claude показав на 401 нечитабельний текст і не дав вікна входу
@@ -582,6 +590,8 @@ static void hIndex() {
 //  з'єднання Telegram саме тримало ~47 КБ). Тепер найбільший шматок — журнал, ~6 КБ, і кожен звільняється одразу.
 static void hState() {
   if (!auth()) return;
+  if (memTlsBusy) return json("{\"busy\":true}");        // 1.0.58 (mem.h)
+  memWebBusy = true;
   srv.sendHeader("Cache-Control", "no-store");
   srv.setContentLength(CONTENT_LENGTH_UNKNOWN);
   srv.send(200, "application/json; charset=utf-8", "");
@@ -616,6 +626,7 @@ static void hState() {
   }
   srv.sendContent("}");
   srv.sendContent("");
+  memWebBusy = false;
 }
 
 static void hSettingsGet() {
@@ -630,7 +641,8 @@ static void hSettingsGet() {
              ",\"adminDefault\":" + b(S.adminPass == defaultPass()) + ",\"pwBtn\":" + String(S.pwBtn) +
              ",\"defPass\":\"" + jsonEsc(defaultPass()) + "\",\"defAp\":\"" + jsonEsc(defaultApSsid()) + "\"" +
              ",\"schOn\":" + b(S.schOn) + ",\"schDso\":\"" + String(S.schRegion) + "/" + String(S.schDso) + "\",\"schQueue\":\"" + jsonEsc(S.schQueue) +
-             "\",\"schWarn\":" + String(S.schWarn) + ",\"schTom\":" + b(S.schTom) +
+             "\",\"schCity\":" + String(S.schCity) + ",\"schStreet\":" + String(S.schStreet) + ",\"schHouse\":" + String(S.schHouse) +
+             ",\"schAddr\":\"" + jsonEsc(S.schAddr) + "\",\"schWarn\":" + String(S.schWarn) + ",\"schTom\":" + b(S.schTom) +
              ",\"tgNF\":" + String(S.tgNightFrom) + ",\"tgNT\":" + String(S.tgNightTo) + ",\"chats\":[";
   {
     Chat c[MAXR];
@@ -713,21 +725,27 @@ static void hSettingsPost() {
   //  Графік відключень YASNO (1.0.20)
   if (srv.hasArg("schOn")) n.schOn = srv.arg("schOn") == "1";
   if (srv.hasArg("schTom")) n.schTom = srv.arg("schTom") == "1";
-  if (srv.hasArg("schDso")) {
-    String v = srv.arg("schDso");
-    if (v == "3/301") { n.schRegion = 3; n.schDso = 301; }
-    else if (v == "3/303") { n.schRegion = 3; n.schDso = 303; }
-    else if (v == "25/902") { n.schRegion = 25; n.schDso = 902; }
-    else return fail("Оператор графіка — виберіть зі списку");
-  }
+  if (srv.hasArg("schDso") && !dsoArg(srv.arg("schDso"), n.schRegion, n.schDso)) return fail("Оператор графіка — виберіть зі списку");
   if (srv.hasArg("schQueue")) {
     String q = srv.arg("schQueue");
     q.trim();
-    bool okq = !q.length() || (q.length() == 3 && q[0] >= '1' && q[0] <= '6' && q[1] == '.' && (q[2] == '1' || q[2] == '2'));
-    if (!okq) return fail("Черга — від 1.1 до 6.2");
+    int qn, qs;                          // 1.0.58: вигляд «N.M» — які черги є, знає лише YASNO (список сторінка бере з нього)
+    if (q.length() && !YList::parse(q.c_str(), qn, qs)) return fail("Черга — виберіть зі списку");
     n.schQueue = q;
   }
-  if (n.schOn && !n.schQueue.length()) return fail("Щоб брати графік, виберіть свою чергу");
+  if (srv.hasArg("schHouse")) {          // 1.0.58: адреса будинку (ДТЕК) — номери з пошуку YASNO й вона ж словами
+    n.schCity = strtoul(srv.arg("schCity").c_str(), nullptr, 10);
+    n.schStreet = strtoul(srv.arg("schStreet").c_str(), nullptr, 10);
+    n.schHouse = strtoul(srv.arg("schHouse").c_str(), nullptr, 10);
+    n.schAddr = srv.arg("schAddr");
+    n.schAddr.trim();
+    if (n.schAddr.length() > 240) return fail("Адреса задовга");
+    if (!n.schHouse) { n.schCity = n.schStreet = 0; n.schAddr = ""; }
+  }
+  //  Увімкнути графік — лише коли є з чого брати. Старе налаштування, де вже бракує (оновлення), решту не блокує.
+  auto ready = [](const Settings& x) { return x.schDso == 303 ? x.schQueue.length() != 0 : x.schHouse != 0; };
+  if (n.schOn && !ready(n) && !(S.schOn && !ready(S)))
+    return fail(n.schDso == 303 ? "Щоб брати графік, виберіть свою чергу" : "Щоб брати графік, вкажіть адресу будинку: ДТЕК скасував черги");
   if (srv.hasArg("schWarn")) { long v = srv.arg("schWarn").toInt(); if (v < 0 || v > 180) return fail("Попередження — від 0 до 180 хв"); n.schWarn = (uint8_t)v; }
 
   bool wifi = n.staSsid != S.staSsid || n.staPass != S.staPass || n.staBssid != S.staBssid || n.apSsid != S.apSsid || n.apPass != S.apPass;
@@ -948,13 +966,33 @@ static void hBmsKick() {
   json("{\"ok\":true}");
 }
 
+//  Черги, які зараз є в YASNO у вибраного оператора (1.0.58) — сторінка питає, доки список не прийде
+static void hSchQueues() {
+  if (!auth()) return;
+  uint16_t r, d;
+  if (!dsoArg(srv.arg("dso"), r, d)) return fail("Оператор графіка — виберіть зі списку");
+  json(schQueuesJson(r, d));
+}
+
+//  Пошук адреси в YASNO (1.0.58): місто → вулиця → будинок → графік будинку. Сторінка питає, доки не прийде відповідь
+static void hSchAddr() {
+  if (!auth()) return;
+  uint16_t r, d;
+  if (!dsoArg(srv.arg("dso"), r, d)) return fail("Оператор графіка — виберіть зі списку");
+  String q = srv.arg("q");
+  q.trim();
+  if (q.length() > 96) return fail("Задовгий запит");
+  auto id = [](const char* k) { return (uint32_t)strtoul(srv.arg(k).c_str(), nullptr, 10); };
+  json(schAddrJson(srv.arg("kind"), r, d, id("city"), id("street"), id("house"), q));
+}
+
 //  Графік YASNO (1.0.37): вимикач на картці «Графік відключень» — власник: «функцию отключения для ясно, для экономии
 //  памяти и повышения стабильности работы». Вимкнений — жодних запитів до app.yasno.ua (кожен бере ~50 КБ на шифрування
 //  й рве з'єднання з Telegram). У флеш — лише schOn (дія власника).
 static void hSch() {
   if (!auth()) return;
   bool on = srv.arg("on") == "1";
-  if (on && !S.schQueue.length()) return fail("Спершу виберіть свою чергу: «Налаштування» → «Графік відключень YASNO»");
+  if (on && !schReady()) return fail("Спершу вкажіть адресу чи чергу: «Налаштування» → «Графік відключень YASNO»");
   if (on != S.schOn) {
     S.schOn = on;
     if (!settingsSaveSch()) return fail("Не вдалося записати налаштування");
@@ -1156,6 +1194,8 @@ void webBegin() {
   srv.on("/api/beacon", HTTP_POST, hBeacon);
   srv.on("/api/bms", HTTP_POST, hBms);
   srv.on("/api/sch", HTTP_POST, hSch);
+  srv.on("/api/schqueues", HTTP_GET, hSchQueues);
+  srv.on("/api/schaddr", HTTP_GET, hSchAddr);
   srv.on("/api/bmskick", HTTP_POST, hBmsKick);
   srv.on("/api/announce", HTTP_POST, hAnnounce);
   srv.on("/api/lcdfx", HTTP_POST, []() {      // пробний ефект на дисплеї (1.0.26): 1 — зникло, 2 — повернулось, 4 — попередження, 5 — оголошення

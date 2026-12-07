@@ -269,13 +269,26 @@ details{margin-top:8px}summary{cursor:pointer;color:var(--acc)}details ol{paddin
   <div id="bcnmsg"></div></div>
  <div class="card" id="schset"><b>Графік відключень YASNO</b>
   <label class="ck"><input type="checkbox" id="f_schOn"> Брати графік відключень з YASNO: показувати на сторінці й у боті («🗓 Графік»), попереджати перед відключенням, у повідомленнях писати, за графіком відключення чи ні</label>
-  <div class="flex"><div style="flex:2;min-width:200px"><label>Оператор</label><select id="f_schDso"><option value="3/301">Дніпро — ДнЕМ (ДТЕК Дніпровські електромережі)</option><option value="3/303">Дніпро — ЦЕК</option><option value="25/902">Київ — ДТЕК Київські електромережі</option></select></div>
-  <div style="flex:1;min-width:120px"><label>Черга (підчерга)</label><select id="f_schQueue"></select></div></div>
-  <div class="mut" style="margin-top:6px">Свою чергу можна дізнатися за адресою на сайті yasno.ua (розділ «Графік відключень») або в застосунку YASNO. Графік Сторож бере раз на 15 хвилин і тримає лише в пам'яті.</div>
+  <label>Оператор (видно в квитанції за світло)</label><select id="f_schDso"><option value="3/301">Дніпро — ДнЕМ (ДТЕК Дніпровські електромережі)</option><option value="3/303">Дніпро — ЦЕК</option><option value="25/902">Київ — ДТЕК Київські електромережі</option></select>
+  <div id="sch_addr">
+   <div style="margin-top:8px">Адреса будинку: <b id="a_cur">не вказано</b></div>
+   <div class="mut">ДТЕК скасував черги: графік у кожного будинку свій. Знайдіть свій: місто, вулицю, будинок.</div>
+   <div class="flex" id="a_crow" style="margin-top:8px"><input id="a_city" placeholder="Місто чи село, напр. Дніпро" autocomplete="off"><button data-act="afind" data-k="city">Знайти</button></div>
+   <select id="a_city_l" class="hide"></select>
+   <div class="flex" style="margin-top:6px"><input id="a_street" placeholder="Вулиця (без «вул.»)" autocomplete="off"><button data-act="afind" data-k="street">Знайти</button></div>
+   <select id="a_street_l" class="hide"></select>
+   <div class="flex" style="margin-top:6px"><input id="a_house" placeholder="Номер будинку" autocomplete="off"><button data-act="afind" data-k="house">Знайти</button></div>
+   <select id="a_house_l" class="hide"></select>
+   <div id="a_msg" class="mut" style="margin-top:6px"></div></div>
+  <div id="sch_qrow" class="hide"><label>Черга (підчерга)</label><select id="f_schQueue"></select>
+   <div style="margin-top:6px"><button data-act="schqueues">Взяти список черг з YASNO</button> <span id="h_schQ" class="mut"></span></div>
+   <div class="mut" style="margin-top:6px">Свою чергу ЦЕК видно на сайті ЦЕК чи в квитанції.</div></div>
+  <div class="mut" style="margin-top:6px">Графік Сторож бере з YASNO раз на 15 хвилин і тримає лише в пам'яті.</div>
   <label>Попереджати в Telegram за … хвилин до відключення за графіком (0 — не попереджати)</label><input id="f_schWarn" type="number" min="0" max="180">
   <label class="ck"><input type="checkbox" id="f_schTom"> Надсилати в Telegram графік на завтра, щойно YASNO його оприлюднить, і зміни графіка (без звуку); аварійні відключення — зі звуком</label>
   <div style="margin-top:10px"><button data-act="schfetch">Оновити графік зараз</button> <span id="schst" class="mut"></span></div>
-  <div class="mut" style="margin-top:6px">Щоб зміни почали діяти, натисніть «Зберегти» внизу сторінки.</div></div>
+  <div style="margin-top:10px"><button class="p" data-act="schsave">Зберегти графік</button></div><div id="schmsg"></div>
+  <div class="mut" style="margin-top:6px">Адреса й черга зберігаються й умикають графік одразу, щойно виберете. Інші зміни тут — кнопкою «Зберегти графік».</div></div>
  <div class="card"><b>Затримки, секунди</b>
   <label>АВР чи маячок «Міське світло» мовчить стільки секунд — «міста немає». Рекомендовано 10–15: так повідомлення приходить за 10–15 с після відключення</label><input id="f_offSec" type="number" min="5" max="600">
   <label>АВР чи маячок «Міське світло» знову на зв'язку стільки секунд — «місто є»</label><input id="f_onSec" type="number" min="3" max="300">
@@ -323,7 +336,7 @@ function ago(s){if(s==null)return '—';s=Math.max(0,s|0);if(s<60)return s+' с'
 function note(id,text,bad){const e=$(id);e.className='msg'+(bad?' err':'');e.textContent=text}
 function relogin(){let t=0;try{t=+sessionStorage.getItem('rl')||0}catch(e){}if(Date.now()-t<10000)return;try{sessionStorage.setItem('rl',String(Date.now()))}catch(e){}location.reload()}
 async function j(u,o){const r=await fetch(u,Object.assign({credentials:'same-origin'},o));if(r.status===401){relogin();throw new Error('Потрібен вхід: оновіть сторінку')}const t=await r.text();let d;try{d=JSON.parse(t)}catch(e){d={err:t}}if(!r.ok)throw new Error(d.err||('HTTP '+r.status));return d}
-async function refresh(){try{render(await j('/api/state'+(tab==='log'?'?log=1':'')))}catch(e){$('status').textContent=e.message.startsWith('Потрібен вхід')?e.message:'Немає зв\'язку зі Сторожем';$('dot').className='dot'}}
+async function refresh(){try{const d=await j('/api/state'+(tab==='log'?'?log=1':''));if(d.busy)return;render(d)}catch(e){$('status').textContent=e.message.startsWith('Потрібен вхід')?e.message:'Немає зв\'язку зі Сторожем';$('dot').className='dot'}}
 //  1.0.42: «Пристрої». Власник 23.11.2026: «должен быть четкий список того что подвязано и подключено а также устройства
 //  которые есть в сети для подключения (которые он знает — авр, маяк, бмс или другое)». До того тут була лише таблиця
 //  клієнтів точки: прив'язаний АВР без зв'язку й маячок, що мовчить, у ній не з'являлись, а міст батареї й не доданий
@@ -483,12 +496,13 @@ $('bat_on').addEventListener('change',async e=>{batPend=true;const on=e.target.c
  try{await j('/api/bms',{method:'POST',body:new URLSearchParams({on:on?'1':'0'})});$('batsub').textContent=on?'сповіщення ввімкнено':'сповіщення вимкнено'}
  catch(err){e.target.checked=!on;$('batsub').textContent=err.message}batPend=false});
 function renderSch(s){if(!s)return;const set='<button data-act="gosch" style="margin-top:8px">Налаштувати</button>';
- if(!s.on){$('schq').textContent=s.q?'· черга '+s.q+' · '+s.dsoName:'';
-  $('schline').innerHTML=s.q?'<span class="mut">Графік YASNO вимкнено: Сторож не звертається до YASNO — менше пам\'яті й навантаження. Попереджень перед відключенням і графіка в боті немає.</span><br><button class="p" data-act="schon" style="margin-top:8px">Увімкнути графік YASNO</button>'
-   :'<span class="mut">Не налаштовано. Виберіть свою чергу, і Сторож показуватиме графік YASNO тут і в боті, попереджатиме перед відключенням.</span><br>'+set;
+ const who=s.ready?(s.byAddr?s.addr:'черга '+s.q)+' · '+s.dsoName:'';
+ if(!s.on){$('schq').textContent=who?'· '+who:'';
+  $('schline').innerHTML=s.ready?'<span class="mut">Графік YASNO вимкнено: Сторож не звертається до YASNO — менше пам\'яті й навантаження. Попереджень перед відключенням і графіка в боті немає.</span><br><button class="p" data-act="schon" style="margin-top:8px">Увімкнути графік YASNO</button>'
+   :'<span class="mut">Не налаштовано. Вкажіть адресу будинку (ДТЕК) чи чергу (ЦЕК), і Сторож показуватиме графік YASNO тут і в боті, попереджатиме перед відключенням.</span><br>'+set;
   $('schdays').innerHTML='';$('schinfo').textContent='';$('schst').textContent='';$('schbtn').innerHTML='';return}
  if(!$('schbtn').firstChild)$('schbtn').innerHTML='<button data-act="schoff" style="margin-top:8px">Вимкнути графік YASNO</button> <span class="mut">менше пам\'яті й навантаження на Сторожа: без запитів до YASNO</span>';
- $('schq').textContent='· черга '+s.q+' · '+s.dsoName;
+ $('schq').textContent=who?'· '+who:'';
  $('schline').innerHTML=s.have?esc(s.line):'<span class="err">Даних з YASNO поки немає'+(s.err?': '+esc(s.err):'')+'</span>';
  $('schdays').innerHTML=s.have&&s.days?schDay(s.days[0],s.now,'Сьогодні')+schDay(s.days[1],null,'Завтра'):'';
  const info=(s.have?'YASNO оновив '+(s.upd||'—')+', Сторож отримав '+ago(s.ago)+' тому':'')+(s.err&&s.have?' · остання спроба: '+s.err:'');
@@ -515,7 +529,7 @@ function renderBcn(w,force){const c0=w.bcn||{list:[]},B=c0.list||[],sig=JSON.str
  $('bcncnt').textContent='· у списку '+B.filter(b=>b.cfg).length+' з '+(c0.max||6);
  $('bcnleg').classList.toggle('hide',!c0.legacy);
  if(c0.legacy)$('bcnleg').innerHTML='Список порожній, тож <b>будь-який</b> маячок зараз вважається маячком генератора — як до версії 1.0.23. Додайте свій маячок із роллю «Генератор» — тоді інші маячки вже не плутатимуть Сторожа.'}
-async function bcnReload(force){try{renderBcn((await j('/api/state')).watch,force!==false)}catch(e){}}
+async function bcnReload(force){try{const d=await j('/api/state');if(d.busy){setTimeout(()=>bcnReload(force),1500);return}renderBcn(d.watch,force!==false)}catch(e){}}
 async function bcnPost(mac,role,name,okText){const b=bcnList.find(x=>x.mac===mac);
  if(role==='g'&&b&&b.alive&&!(b.cfg&&b.role==='g')&&!confirm('Маячок '+mac+' зараз на зв\'язку — Сторож вважатиме, що генератор працює. Він справді в розетці від генератора, і генератор зараз працює?'))return false;
  try{await j('/api/beacon',{method:'POST',body:new URLSearchParams({mac:mac,act:'set',role:role,name:name})});note('bcnmsg',okText);bcnReload();return true}catch(err){note('bcnmsg',err.message,1);return false}}
@@ -533,7 +547,7 @@ async function loadSet(){
   icoPrev();
   $('f_mdnsOn').checked=!!s.mdnsOn;
   $('f_notifyStart').checked=s.notifyStart;bcnReload();
-  $('f_schOn').checked=!!s.schOn;$('f_schTom').checked=!!s.schTom;$('f_schDso').value=s.schDso||'3/301';$('f_schQueue').value=s.schQueue||'';$('f_schWarn').value=s.schWarn;
+  if(!aBusy){$('f_schOn').checked=!!s.schOn;$('f_schTom').checked=!!s.schTom;$('f_schDso').value=s.schDso||'3/301';$('f_schQueue').value='';schQOpts();$('f_schQueue').value=s.schQueue||'';$('f_schWarn').value=s.schWarn;aReset();if(s.schOn&&aIsQ())schQLoad()}
   $('h_staPass').textContent=s.staPassSet?'(задано)':'(не задано)';
   $('h_adm').textContent=s.adminDefault?'· зараз типовий — задайте свій':'';
   $('f_pwBtn').value=String(s.pwBtn);$('r_ap').textContent=s.defAp;$('r_pw').textContent=s.defPass;
@@ -566,9 +580,12 @@ async function save(){
  for(const k of ['obj','objIco','staSsid','staBssid','staPass','apSsid','apPass','avrMac','offSec','onSec','lineOffSec','lineOnSec','genRemMin','swMode','adminPass'])p.append(k,$('f_'+k).value);
  p.append('mdnsOn',$('f_mdnsOn').checked?'1':'0');
  p.append('notifyStart',$('f_notifyStart').checked?'1':'0');p.append('pwBtn',$('f_pwBtn').value);
- p.append('schOn',$('f_schOn').checked?'1':'0');p.append('schTom',$('f_schTom').checked?'1':'0');p.append('schDso',$('f_schDso').value);p.append('schQueue',$('f_schQueue').value);p.append('schWarn',$('f_schWarn').value);
+ p.append('schOn',$('f_schOn').checked?'1':'0');p.append('schTom',$('f_schTom').checked?'1':'0');p.append('schDso',$('f_schDso').value);p.append('schWarn',$('f_schWarn').value);
+ const ad=aChosen();p.append('schQueue',aIsQ()?$('f_schQueue').value:ad.group);
+ p.append('schCity',aIsQ()?0:ad.city);p.append('schStreet',aIsQ()?0:ad.street);p.append('schHouse',aIsQ()?0:ad.house);p.append('schAddr',aIsQ()?'':ad.text);
+ const w=aPending();
  try{const r=await j('/api/settings',{method:'POST',body:p});
-  note('smsg',r.restart?'Збережено. Сторож перезапускається: за 20–30 секунд оновіть сторінку й увійдіть знову. Якщо змінили роутер, сторінка буде за новою адресою.':'Збережено.');
+  note('smsg',(r.restart?'Збережено. Сторож перезапускається: за 20–30 секунд оновіть сторінку й увійдіть знову. Якщо змінили роутер, сторінка буде за новою адресою.':'Збережено.')+(w?' '+w:''),!!w);
   if(!r.restart)loadSet();
  }catch(e){note('smsg',e.message,1)}
 }
@@ -595,7 +612,84 @@ $('f_bph').onchange=async e=>{phBlob=null;const f=e.target.files[0];if(!f)return
  }catch(err){note('phmsg','Цей файл браузер не відкриває. Збережіть картинку як JPG або PNG і виберіть знову.',1)}};
 //  Сигнали (1.0.13): світлодіоди, адресна стрічка, бузери, динамік через ЦАП
 const PINS=[2,4,13,14,16,17,18,19,21,22,23,25,26,27,32,33];
-$('f_schQueue').innerHTML='<option value="">не вибрано</option>'+[1,2,3,4,5,6].map(a=>[1,2].map(b=>'<option>'+a+'.'+b+'</option>').join('')).join('');
+//  Черги YASNO (1.0.58): ті, що зараз є в YASNO у вибраного оператора (бере сам Сторож), а не зашиті в сторінку. Графік
+//  вимкнено — до YASNO не звертаємось, доки людина не попросить (кнопка, галочка, інший оператор).
+let schQL=null,schQSeq=0;
+function schQSaved(){return curSet&&curSet.schDso===$('f_schDso').value?curSet.schQueue||'':''}
+function schQOpts(){const s=$('f_schQueue'),d=$('f_schDso').value,L=schQL&&schQL.dso===d?schQL.list:null,saved=schQSaved();let v=s.value;
+ const all=L?L.slice():[];if(saved&&!all.includes(saved))all.push(saved);
+ if(v&&!all.includes(v)){if(L)v='';else all.push(v)}
+ s.innerHTML='<option value="">не вибрано</option>'+all.map(q=>'<option value="'+esc(q)+'">'+esc(q)+(L&&!L.includes(q)?' — у YASNO вже немає':'')+'</option>').join('');s.value=v}
+async function schQLoad(){const d=$('f_schDso').value,h=$('h_schQ'),my=++schQSeq;h.textContent='Беру список черг з YASNO…';
+ try{for(let i=0;i<20;i++){const r=await j('/api/schqueues?dso='+encodeURIComponent(d));if(my!==schQSeq)return;
+   if(r.list){schQL={dso:d,list:r.list};schQOpts();h.textContent='У YASNO зараз черг: '+r.list.length+' ('+r.list[0]+' – '+r.list[r.list.length-1]+')'}
+   if(r.err){h.textContent='Список черг не отримано: '+r.err;return}
+   if(!r.wait)return;
+   await new Promise(x=>setTimeout(x,1500));if(my!==schQSeq)return}
+  h.textContent='YASNO досі не відповідає — спробуйте пізніше'}
+ catch(e){if(my===schQSeq)h.textContent=e.message}}
+$('f_schDso').addEventListener('change',()=>{$('f_schQueue').value='';schQOpts();$('f_schQueue').value=schQSaved();aReset();if(aIsQ())schQLoad()});
+$('f_schOn').addEventListener('change',e=>{if(e.target.checked&&aIsQ())schQLoad()});
+//  Адреса будинку (1.0.58): ДТЕК скасував черги. Пошук — через Сторожа (браузер сам до YASNO звернутися не може).
+let aSel={},aSeq=0,aBusy=false;
+//  Пошук міста й вулиці (1.0.59): слова — у будь-якому порядку («Івана Франка» знайде й «Франка Івана») і з апострофом
+//  будь-якого вигляду: YASNO пише по-різному. Йому йде найдовший уривок без апострофа, зайве відсіюємо тут.
+const aNorm=t=>t.toLowerCase().replace(/[’ʼ'`‘]/g,'’');
+function aWords(q){const w=aNorm(q).split(/[\s,.;]+/).filter(x=>x),T=/^(вул|вулиця|ул|улица|пр|просп|проспект|пров|провулок|пл|площа|бул|бульвар|м|с|смт|місто|село|узвіз|шосе)$/,r=w.filter(x=>!T.test(x));return r.length?r:w}
+function aKey(w){let k='';for(const x of w)for(const p of x.split('’'))if(p.length>=k.length)k=p;return k}
+//  Лише графік: Сторож змінює тільки надіслані поля. full — разом з попередженнями й галочкою.
+async function schSave(full){const q=aIsQ(),ad=aChosen(),p=new URLSearchParams({schDso:$('f_schDso').value,schQueue:q?$('f_schQueue').value:ad.group});
+ if(!q){p.append('schCity',ad.city);p.append('schStreet',ad.street);p.append('schHouse',ad.house);p.append('schAddr',ad.text)}
+ if(full){p.append('schOn',$('f_schOn').checked?'1':'0');p.append('schTom',$('f_schTom').checked?'1':'0');p.append('schWarn',$('f_schWarn').value)}
+ else p.append('schOn','1');                        // вибрали будинок чи чергу — графік потрібен: вмикаємо
+ await j('/api/settings',{method:'POST',body:p});
+ if(!full)$('f_schOn').checked=true;
+ if(curSet)for(const [k,v] of p)curSet[k]=k==='schOn'||k==='schTom'?v==='1':k==='schDso'||k==='schQueue'||k==='schAddr'?v:+v}
+const SCH_ON='Графік увімкнено: він на вкладці «Стан» і в боті; вимкнути — «Вимкнути графік YASNO» там само.';
+function aPending(){if(aIsQ())return'';if(aBusy)return'Ще перевіряю графік будинку — адреса збережеться сама.';
+ return!aSel.house&&($('a_street').value.trim()||$('a_house').value.trim())?'Нову адресу не вибрано: натисніть «Знайти» і виберіть будинок зі списку.':''}
+function aIsQ(){return $('f_schDso').value==='3/303'}
+function aSaved(){return curSet&&curSet.schDso===$('f_schDso').value&&curSet.schHouse?{city:curSet.schCity,street:curSet.schStreet,house:curSet.schHouse,text:curSet.schAddr,group:curSet.schQueue}:null}
+function aChosen(){return(aSel.house?aSel:aSaved())||{city:0,street:0,house:0,text:'',group:''}}
+function aShow(){$('a_cur').textContent=aChosen().text||'не вказано'}
+function aList(k,on){const s=$('a_'+k+'_l');s.classList.toggle('hide',!on);if(!on)s.innerHTML=''}
+function aReset(){aSel={};aSeq++;aBusy=false;for(const k of ['city','street','house']){$('a_'+k).value='';aList(k,false)}
+ const q=aIsQ(),kyiv=$('f_schDso').value==='25/902';$('sch_qrow').classList.toggle('hide',!q);$('sch_addr').classList.toggle('hide',q);$('a_crow').classList.toggle('hide',kyiv);
+ $('a_msg').textContent='';aShow()}
+async function aAsk(p){const my=++aSeq;for(let i=0;i<20;i++){const r=await j('/api/schaddr?'+new URLSearchParams(p));if(my!==aSeq)return null;if(!r.wait)return r;
+  await new Promise(x=>setTimeout(x,1200));if(my!==aSeq)return null}return{err:'YASNO не відповідає — спробуйте пізніше'}}
+async function aFind(k){const q=$('a_'+k).value.trim(),m=$('a_msg'),dso=$('f_schDso').value,kyiv=dso==='25/902';
+ if(k!=='city'&&!kyiv&&!aSel.cityId){m.textContent='Спершу знайдіть і виберіть місто чи село.';return}
+ if(k==='house'&&!aSel.streetId){m.textContent='Спершу знайдіть і виберіть вулицю.';return}
+ if(!q&&k!=='house'){m.textContent='Напишіть хоч кілька літер назви.';return}
+ m.textContent='Шукаю в YASNO…';aList(k,false);
+ const words=k==='house'?[]:aWords(q),key=words.length?aKey(words):q,ask=x=>aAsk({kind:k,dso:dso,city:aSel.cityId||0,street:aSel.streetId||0,q:x});
+ try{let r=await ask(key);if(!r)return;
+  if(r.err){m.textContent=r.err;return}
+  if(words.length){const f=r.list.filter(x=>words.every(w=>aNorm(x[1]).includes(w)));
+   if(f.length)r={list:f,more:r.more};
+   else if(key!==q){r=await ask(q);if(!r)return;if(r.err){m.textContent=r.err;return}}}
+  if(!r.list.length){m.textContent='Нічого не знайшлося — напишіть інакше.';return}
+  const L=r.list.slice().sort((a,b)=>a[1].startsWith('ріг ')-b[1].startsWith('ріг '));   // кути — після самих вулиць
+  const s=$('a_'+k+'_l');s.innerHTML='<option value="">Виберіть зі списку ('+L.length+(r.more?', є ще — уточніть':'')+')</option>'+L.map(x=>'<option value="'+(+x[0])+'">'+esc(x[1])+'</option>').join('');
+  s.classList.remove('hide');m.textContent=''}
+ catch(e){m.textContent=e.message}}
+async function aPick(k){const s=$('a_'+k+'_l'),id=+s.value;if(!id)return;const name=s.selectedOptions[0].textContent;$('a_'+k).value=name;aList(k,false);
+ delete aSel.house;aShow();
+ if(k==='city'){aSel={cityId:id,cityName:name};$('a_street').value='';$('a_house').value='';aList('street',false);aList('house',false);$('a_msg').textContent='Тепер вулиця.';return}
+ if(k==='street'){aSel.streetId=id;aSel.streetName=name;$('a_house').value='';aList('house',false);$('a_msg').textContent='Тепер номер будинку.';return}
+ const m=$('a_msg'),dso=$('f_schDso').value;m.textContent='Перевіряю графік цього будинку…';aBusy=true;
+ try{const r=await aAsk({kind:'group',dso:dso,city:aSel.cityId||0,street:aSel.streetId,house:id});if(!r)return;
+  aBusy=false;
+  if(r.err){m.textContent=r.err;return}
+  Object.assign(aSel,{city:aSel.cityId||0,street:aSel.streetId,house:id,group:r.group,text:[aSel.cityName,aSel.streetName,name].filter(x=>x).join(', ')});aShow();
+  const days='<b>сьогодні:</b> '+esc(r.today)+'; <b>завтра:</b> '+esc(r.tomorrow);
+  try{await schSave(false);m.innerHTML='✅ <b>Адресу збережено.</b> Графік цього будинку — '+days+'. Звірте з сайтом оператора.<br>'+SCH_ON}
+  catch(e){m.innerHTML='<span class="err">Адресу не збережено: '+esc(e.message)+'</span><br>Графік цього будинку — '+days+'. Натисніть «Зберегти графік».'}}
+ catch(e){aBusy=false;m.textContent=e.message}}
+$('f_schQueue').addEventListener('change',async()=>{const v=$('f_schQueue').value,h=$('h_schQ');if(!v||!aIsQ())return;
+ try{await schSave(false);h.textContent='✅ Черга '+v+' збережена. '+SCH_ON}catch(e){h.textContent='Чергу не збережено: '+e.message}});
+for(const k of ['city','street','house']){$('a_'+k+'_l').addEventListener('change',()=>aPick(k));$('a_'+k).addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();aFind(k)}})}
 ['g_ledG','g_ledR','g_stripPin','g_sndPin','g_lcdRst','g_lcdCe','g_lcdDc','g_lcdDin','g_lcdClk'].forEach(id=>$(id).innerHTML=PINS.map(p=>'<option value="'+p+'">GPIO'+p+'</option>').join(''));
 $('g_lcdBl').innerHTML='<option value="0">Немає — BL на 3V3 чи GND</option>'+PINS.map(p=>'<option value="'+p+'">GPIO'+p+'</option>').join('');
 $('f_pwBtn').innerHTML='<option value="0">Немає</option>'+PINS.filter(p=>p!==2).map(p=>'<option value="'+p+'">GPIO'+p+(p===32?' — типово':'')+'</option>').join('');
@@ -734,8 +828,11 @@ document.addEventListener('click',async e=>{
  else if(a==='bcnadd'){const m=$('b_mac').value.trim().toLowerCase();if(!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(m)){note('bcnmsg','MAC-адреса — у вигляді aa:bb:cc:dd:ee:ff',1);return}
   if(await bcnPost(m,$('b_role').value,$('b_name').value.trim(),'Маячок додано до списку.')){$('b_mac').value='';$('b_name').value=''}}
  else if(a==='schoff'||a==='schon'){const on=a==='schon';if(!on&&!confirm('Вимкнути графік YASNO? Сторож перестане брати графік, попереджати перед відключенням і показувати графік у боті.'))return;
-  b.disabled=true;try{await j('/api/sch',{method:'POST',body:new URLSearchParams({on:on?'1':'0'})});$('f_schOn').checked=on;$('schbtn').innerHTML='';await refresh()}catch(err){$('schinfo').textContent=err.message}b.disabled=false}
+  b.disabled=true;try{await j('/api/sch',{method:'POST',body:new URLSearchParams({on:on?'1':'0'})});$('f_schOn').checked=on;if(curSet)curSet.schOn=on;$('schbtn').innerHTML='';await refresh()}catch(err){$('schinfo').textContent=err.message}b.disabled=false}
  else if(a==='gosch'){document.querySelector('nav button[data-t="set"]').click();setTimeout(()=>$('schset').scrollIntoView({behavior:'smooth'}),300)}
+ else if(a==='schqueues'){schQLoad()}
+ else if(a==='schsave'){const w=aPending();if(w&&aBusy){note('schmsg',w,1);return}b.disabled=true;try{await schSave(true);note('schmsg',w?'Збережено. '+w:'Графік: збережено.',!!w)}catch(err){note('schmsg',err.message,1)}b.disabled=false}
+ else if(a==='afind'){aFind(b.dataset.k)}
  else if(a==='schfetch'){try{await j('/api/schfetch',{method:'POST'});$('schst').textContent='Запитую в YASNO…';setTimeout(refresh,4000)}catch(err){$('schst').textContent=err.message}}
  else if(a==='rprefs'){if(!confirm('Повернути типові налаштування? Назва об\'єкта, затримки, підсумок, сигнали й кнопка пароля стануть типовими. Wi-Fi, АВР, маячки, бот і пароль лишаться.'))return;
   try{await j('/api/reset',{method:'POST',body:new URLSearchParams({what:'prefs'})});note('rmsg2','Налаштування стали типовими. Wi-Fi, АВР, бот і пароль — без змін.');loadSet()}catch(err){note('rmsg2',err.message,1)}}
